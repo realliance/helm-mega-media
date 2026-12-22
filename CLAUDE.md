@@ -59,6 +59,10 @@ Templates in `charts/mega-media/templates/*.yaml` are the rendered manifests. Re
 
 Helpers expect `.name` to be set on the context — that's how `mega-media.name` produces `<release>-<service>` and how `mega-media.selectorLabels` differentiates workloads via the `media/service` label. When adding a new template, follow the `merge (dict "name" ...) $` pattern rather than relying on `.Values.<svc>` directly.
 
+**Labels: objects vs. pod templates.** Object metadata uses `mega-media.labels`, which includes `helm.sh/chart` and `app.kubernetes.io/version`. Pod and Job templates use `mega-media.podLabels` instead: the selector labels plus `managed-by`, no versions. A version in a pod template changes it on every chart release, which restarted the whole stack (Plex mid-stream included) on every bump, until 0.14.2. Likewise, a `checksum/*` annotation hashes only the data it guards, never a rendered object with labels: `(include ".../arr-config.yaml" $ | fromYaml).data | toJson | sha256sum`.
+
+**Never paste values into shell.** An init container's `sh -c` script must not inline a user-supplied value (`echo '{{ .ini }}'`): one quote in the value ends the string. Put the value in a ConfigMap and `cat` it (SABnzbd's ini, 0.14.1). Don't print files that hold secrets to the log either.
+
 ### *arr services are generated, not duplicated
 
 `templates/arr-deployments.yaml` ranges over `tuple "sonarr" "radarr" "lidarr" "prowlarr"` and calls `mega-media.arr.deployment` (in `_arr_deployment.tpl`) for each enabled service. To add a new *arr-like service, extend that tuple **and** add a matching block under `arrs:` in `values.yaml`. Jellyfin/Plex/SABnzbd have their own per-service template files because they don't share the *arr init/config shape.
