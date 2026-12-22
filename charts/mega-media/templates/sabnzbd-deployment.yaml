@@ -24,6 +24,8 @@ spec:
       annotations:
         # SAB reads arr-config via envFrom (never live-updates); roll on change.
         checksum/config: {{ include (print $.Template.BasePath "/arr-config.yaml") $ | sha256sum }}
+        # The ini is read only by init-ini, at pod start: roll when it changes.
+        checksum/ini: {{ .ini | sha256sum }}
         {{- with $.Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -62,19 +64,24 @@ spec:
               nzb_key = "$API_KEY"
               " > /config/sabnzbd.ini && chmod 666 /config/sabnzbd.ini
 
-              echo '
-              {{ .ini | nindent 14 }}
-              ' >> /config/sabnzbd.ini
+              # The site ini is copied from a ConfigMap, never pasted into this
+              # script: pasted, one apostrophe in it ended the quoted string and
+              # init-ini crash-looped (0.14.1).
+              cat /config-site/sabnzbd.ini >> /config/sabnzbd.ini
 
               echo "
               [servers]
               $(cat /config-stubs/stub-*)
               " >> /config/sabnzbd.ini
 
-              cat /config/sabnzbd.ini
+              # Not the file itself: it holds the API key and the server logins.
+              echo "init-ini: wrote /config/sabnzbd.ini ($(wc -l < /config/sabnzbd.ini) lines)"
           volumeMounts:
             - mountPath: /config-stubs
               name: config-file
+            - mountPath: /config-site
+              name: site-ini
+              readOnly: true
             - mountPath: /config
               name: config
           env:
@@ -136,6 +143,9 @@ spec:
             {{- toYaml $.Values.metrics.resources | nindent 12 }}
         {{- end }}
       volumes:
+      - name: site-ini
+        configMap:
+          name: {{ include "mega-media.name" $contextWithName }}-ini
       - name: config-file
         emptyDir:
           medium: Memory
@@ -158,6 +168,17 @@ spec:
 {{ if and .incomplete .incomplete.enabled -}}
 {{ template "mega-media.incomplete.pvc" (merge (dict "storageClassName" .incomplete.storageClassName "size" .incomplete.size) $contextWithName) }}
 {{- end }}
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "mega-media.name" $contextWithName }}-ini
+  labels:
+    {{- include "mega-media.labels" $contextWithName | nindent 4 }}
+data:
+  sabnzbd.ini: |
+    {{- .ini | nindent 4 }}
 
 {{ template "mega-media.service" (merge (dict "port" .port "targetPort" .port "metricsSidecar" true) $contextWithName) }}
 {{ if hasKey . "apiKey" | not }}
