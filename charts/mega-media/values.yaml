@@ -72,6 +72,10 @@ arrs:
     #   mediaManagement:              # merged key-by-key into Settings > Media Management;
     #     importExtraFiles: true      # written only when a key differs. Quality profiles,
     #     extraFileExtensions: srt,ass  # custom formats and naming belong to `recyclarr`.
+    #   qualityDefinitions:           # size limits in MB/min (null = unlimited) for named
+    #     DVD-R: { maxSize: 400 }     # qualities, written only on a difference. Only for
+    #                                 # qualities recyclarr's guide doesn't size (it would
+    #                                 # rewrite them on every sync).
     # Sonarr/Radarr also take extra SABnzbd clients, each used only for items
     # carrying its tag (an *arr sends a tagged item to the clients sharing one of
     # its tags, every other item to the untagged clients). `tag` and `category`

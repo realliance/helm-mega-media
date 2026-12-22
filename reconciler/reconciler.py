@@ -48,6 +48,7 @@ class ArrService:
     download_category: str | None = None       # SABnzbd category this *arr files jobs under; None = DEFAULT_CATEGORIES
     media_management: dict[str, Any] = field(default_factory=dict)  # keys merged into /config/mediamanagement
     extra_download_clients: list[dict[str, Any]] = field(default_factory=list)  # tag-routed SABnzbd clients
+    quality_definitions: dict[str, dict[str, Any]] = field(default_factory=dict)  # quality name -> size fields
 
 
 # Lidarr is still on v1; Sonarr and Radarr are on v3.
@@ -352,6 +353,32 @@ def plex_notification_for_arr(client: httpx.Client, host: str, port: int,
     }
 
 
+QUALITY_SIZE_FIELDS = ("minSize", "maxSize", "preferredSize")
+
+
+def reconcile_quality_definitions(client: httpx.Client, desired: dict[str, dict[str, Any]]) -> list[str]:
+    """Size limits (MB per minute; maxSize/preferredSize null = unlimited) for
+    named qualities. Only the given fields of the given qualities are touched,
+    and a row is PUT only when one differs. For qualities Recyclarr does not
+    size: TRaSH's guide covers most, and Recyclarr rewrites those on every
+    sync. Returns the names it could not find."""
+    rows = {row["quality"]["name"]: row for row in client.get("/qualitydefinition").raise_for_status().json()}
+    missing = [name for name in desired if name not in rows]
+    for name, fields in desired.items():
+        row = rows.get(name)
+        if row is None:
+            continue
+        wanted = {k: fields[k] for k in QUALITY_SIZE_FIELDS if k in fields}
+        if all(row.get(k) == v for k, v in wanted.items()):
+            continue
+        r = client.put(f"/qualitydefinition/{row['id']}", json={**row, **wanted})
+        if r.status_code >= 400:
+            log.error("PUT qualitydefinition/%s failed: %s %s", name, r.status_code, r.text)
+            r.raise_for_status()
+        log.info("updated quality definition %s: %s", name, wanted)
+    return missing
+
+
 def reconcile_media_management(client: httpx.Client, desired: dict[str, Any]) -> bool:
     """Merge `desired` keys into /config/mediamanagement (e.g. importExtraFiles,
     extraFileExtensions). A config resource is a singleton: GET it, PUT it back
@@ -510,6 +537,7 @@ def build_services(config: dict[str, Any]) -> tuple[list[ArrService], ArrService
             download_category=raw.get("downloadCategory"),
             media_management=raw.get("mediaManagement") or {},
             extra_download_clients=raw.get("extraDownloadClients") or [],
+            quality_definitions=raw.get("qualityDefinitions") or {},
         )
         if raw["name"] == "prowlarr":
             prowlarr = svc
@@ -693,6 +721,14 @@ def reconcile_once(config: dict[str, Any], telemetry: Telemetry | None = None) -
                 except (httpx.HTTPError, RuntimeError) as e:
                     log.warning("%s: plex notification skipped: %s", arr.name, e)
                     failures.append(f"{arr.name}:notification/Plex")
+            if arr.quality_definitions:
+                try:
+                    for name in reconcile_quality_definitions(c, arr.quality_definitions):
+                        log.warning("%s: no quality named %r", arr.name, name)
+                        failures.append(f"{arr.name}:qualitydefinition/{name}")
+                except (httpx.HTTPError, RuntimeError, KeyError) as e:
+                    log.warning("%s: quality definitions skipped: %s", arr.name, e)
+                    failures.append(f"{arr.name}:qualitydefinition")
             if arr.media_management:
                 try:
                     reconcile_media_management(c, arr.media_management)

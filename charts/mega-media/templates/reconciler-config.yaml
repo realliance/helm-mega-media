@@ -36,6 +36,10 @@ data:
         mediaManagement:
 {{ toYaml $svc.mediaManagement | indent 10 }}
 {{- end }}
+{{- with $svc.qualityDefinitions }}
+        qualityDefinitions:
+{{ toYaml . | indent 10 }}
+{{- end }}
 {{- with $svc.extraDownloadClients }}
 {{- range . }}
 {{- if not (and .tag .category) }}

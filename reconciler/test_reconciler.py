@@ -797,6 +797,45 @@ def test_an_extra_client_without_tag_or_category_is_refused(monkeypatch):
     assert [b["name"] for m, p, b in writes if p == "v3/downloadclient"] == ["SABnzbd"]
 
 
+QDEFS = [
+    {"id": 7, "quality": {"id": 2, "name": "DVD"}, "title": "DVD", "minSize": 0, "maxSize": 100, "preferredSize": 95},
+    {"id": 9, "quality": {"id": 23, "name": "DVD-R"}, "title": "DVD-R", "minSize": 0, "maxSize": 100, "preferredSize": 95},
+]
+
+
+def _qdef_client(rows, puts):
+    def handler(req):
+        if req.method == "GET":
+            return httpx.Response(200, json=rows)
+        puts.append((req.url.path, json.loads(req.content)))
+        return httpx.Response(202, json=puts[-1][1])
+    return mock_client(handler)
+
+
+def test_quality_definitions_put_only_the_row_and_fields_that_differ():
+    puts = []
+    with _qdef_client(QDEFS, puts) as c:
+        assert r.reconcile_quality_definitions(c, {"DVD-R": {"maxSize": 400}, "DVD": {"maxSize": 100}}) == []
+    ((path, body),) = puts
+    assert path == "/api/v3/qualitydefinition/9"
+    assert body["maxSize"] == 400 and body["preferredSize"] == 95 and body["quality"]["name"] == "DVD-R"
+
+
+def test_quality_definitions_write_nothing_when_converged_and_name_the_unknown():
+    puts = []
+    rows = [dict(QDEFS[1], maxSize=400)]
+    with _qdef_client(rows, puts) as c:
+        assert r.reconcile_quality_definitions(c, {"DVD-R": {"maxSize": 400}, "Nope": {"maxSize": 1}}) == ["Nope"]
+    assert puts == []
+
+
+def test_quality_definitions_null_means_unlimited():
+    puts = []
+    with _qdef_client(QDEFS, puts) as c:
+        r.reconcile_quality_definitions(c, {"DVD-R": {"maxSize": None}})
+    assert puts[0][1]["maxSize"] is None
+
+
 # ---------------------------------------------------------------------------
 # Loop plumbing: env parsing + telemetry degrade-gracefully contract.
 # ---------------------------------------------------------------------------
