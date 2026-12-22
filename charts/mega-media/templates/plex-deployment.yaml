@@ -22,7 +22,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       labels:
-        {{- include "mega-media.labels" $contextWithName | nindent 8 }}
+        {{- include "mega-media.podLabels" $contextWithName | nindent 8 }}
         {{- with $.Values.podLabels }}
           {{- toYaml . | nindent 8 }}
         {{- end }}

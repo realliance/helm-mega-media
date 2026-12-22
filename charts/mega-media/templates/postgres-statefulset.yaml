@@ -17,7 +17,7 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "mega-media.labels" $nameInTable | nindent 8 }}
+        {{- include "mega-media.podLabels" $nameInTable | nindent 8 }}
     spec:
       affinity:
         {{- include "mega-media.sameNodePodAffinity" $nameInTable | nindent 8 }}

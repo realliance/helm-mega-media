@@ -30,12 +30,12 @@ spec:
         # Roll the pod when arr-config changes: the *arr reads it via envFrom,
         # which never live-updates, so without this a ConfigMap edit silently
         # goes stale until an unrelated restart.
-        checksum/config: {{ include (print .Template.BasePath "/arr-config.yaml") . | sha256sum }}
+        checksum/config: {{ (include (print .Template.BasePath "/arr-config.yaml") . | fromYaml).data | toJson | sha256sum }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
       labels:
-        {{- include "mega-media.labels" $nameInTable | nindent 8 }}
+        {{- include "mega-media.podLabels" $nameInTable | nindent 8 }}
         {{- with .Values.podLabels }}
           {{- toYaml . | nindent 8 }}
         {{- end }}

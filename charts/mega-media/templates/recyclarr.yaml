@@ -44,7 +44,7 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "mega-media.labels" $nameInTable | nindent 8 }}
+        {{- include "mega-media.podLabels" $nameInTable | nindent 8 }}
     spec:
       {{- include "mega-media.recyclarr.podspec" . | nindent 6 }}
 {{- if .Values.recyclarr.schedule }}
@@ -67,7 +67,7 @@ spec:
       template:
         metadata:
           labels:
-            {{- include "mega-media.labels" $nameInTable | nindent 12 }}
+            {{- include "mega-media.podLabels" $nameInTable | nindent 12 }}
         spec:
           {{- include "mega-media.recyclarr.podspec" . | nindent 10 }}
 {{- end }}

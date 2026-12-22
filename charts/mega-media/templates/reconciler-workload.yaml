@@ -25,7 +25,7 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "mega-media.labels" $nameInTable | nindent 8 }}
+        {{- include "mega-media.podLabels" $nameInTable | nindent 8 }}
     spec:
       {{- include "mega-media.reconciler.podspec" . | nindent 6 }}
 {{- else if eq $mode "cronjob" }}
@@ -47,7 +47,7 @@ spec:
       template:
         metadata:
           labels:
-            {{- include "mega-media.labels" $nameInTable | nindent 12 }}
+            {{- include "mega-media.podLabels" $nameInTable | nindent 12 }}
         spec:
           {{- include "mega-media.reconciler.podspec" (merge (dict "oneshot" true) .) | nindent 10 }}
 {{- end }}
@@ -73,7 +73,7 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "mega-media.labels" $nameInTable | nindent 8 }}
+        {{- include "mega-media.podLabels" $nameInTable | nindent 8 }}
     spec:
       {{- include "mega-media.reconciler.podspec" (merge (dict "oneshot" true) .) | nindent 6 }}
 {{- end -}}

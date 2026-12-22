@@ -31,12 +31,12 @@ spec:
       annotations:
         # Ombi reads arr-config (PUID/PGID/UMASK/TZ) via envFrom, which never
         # live-updates; roll the pod when that ConfigMap changes.
-        checksum/config: {{ include (print $.Template.BasePath "/arr-config.yaml") $ | sha256sum }}
+        checksum/config: {{ (include (print $.Template.BasePath "/arr-config.yaml") $ | fromYaml).data | toJson | sha256sum }}
         {{- with $.Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
       labels:
-        {{- include "mega-media.labels" $contextWithName | nindent 8 }}
+        {{- include "mega-media.podLabels" $contextWithName | nindent 8 }}
         {{- with $.Values.podLabels }}
           {{- toYaml . | nindent 8 }}
         {{- end }}

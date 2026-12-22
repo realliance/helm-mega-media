@@ -25,6 +25,17 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end }}
 
 {{/*
+Pod (and Job) template labels: the selector labels, without the chart and app
+versions. A version in a pod template changes it on every chart release, and
+so restarted every pod in the stack on every bump whether or not its spec
+changed (0.14.2).
+*/}}
+{{- define "mega-media.podLabels" -}}
+{{ include "mega-media.selectorLabels" . }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end }}
+
+{{/*
 Selector labels
 */}}
 {{- define "mega-media.selectorLabels" -}}

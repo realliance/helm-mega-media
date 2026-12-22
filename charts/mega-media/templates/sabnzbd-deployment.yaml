@@ -23,14 +23,14 @@ spec:
     metadata:
       annotations:
         # SAB reads arr-config via envFrom (never live-updates); roll on change.
-        checksum/config: {{ include (print $.Template.BasePath "/arr-config.yaml") $ | sha256sum }}
+        checksum/config: {{ (include (print $.Template.BasePath "/arr-config.yaml") $ | fromYaml).data | toJson | sha256sum }}
         # The ini is read only by init-ini, at pod start: roll when it changes.
         checksum/ini: {{ .ini | sha256sum }}
         {{- with $.Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
       labels:
-        {{- include "mega-media.labels" $contextWithName | nindent 8 }}
+        {{- include "mega-media.podLabels" $contextWithName | nindent 8 }}
         {{- with $.Values.podLabels }}
           {{- toYaml . | nindent 8 }}
         {{- end }}
