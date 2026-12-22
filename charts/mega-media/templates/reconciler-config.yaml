@@ -36,6 +36,15 @@ data:
         mediaManagement:
 {{ toYaml $svc.mediaManagement | indent 10 }}
 {{- end }}
+{{- with $svc.extraDownloadClients }}
+{{- range . }}
+{{- if not (and .tag .category) }}
+{{- fail (printf "arrs.%s.extraDownloadClients: every entry needs `tag` and `category` (untagged, a client would share every untagged item with the main one)" $name) }}
+{{- end }}
+{{- end }}
+        extraDownloadClients:
+{{ toYaml . | indent 10 }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- if .Values.sabnzbd.enabled }}

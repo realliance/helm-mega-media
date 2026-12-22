@@ -2,7 +2,8 @@
 
 Reads /etc/reconciler/config.yaml (from a ConfigMap) plus API keys mounted
 as env vars, then converges Prowlarr's Applications/Indexers/DownloadClients
-plus each *arr's DownloadClient and RootFolder against the desired state.
+plus each *arr's DownloadClients (the main SABnzbd one and any tag-routed
+extras) and RootFolder against the desired state.
 Safe to re-run on a CronJob schedule; each resource is keyed and PUT in
 place rather than recreated.
 
@@ -46,6 +47,7 @@ class ArrService:
     min_version: str | None = None             # optional known-good floor; below it we warn about possible schema/API drift
     download_category: str | None = None       # SABnzbd category this *arr files jobs under; None = DEFAULT_CATEGORIES
     media_management: dict[str, Any] = field(default_factory=dict)  # keys merged into /config/mediamanagement
+    extra_download_clients: list[dict[str, Any]] = field(default_factory=list)  # tag-routed SABnzbd clients
 
 
 # Lidarr is still on v1; Sonarr and Radarr are on v3.
@@ -154,12 +156,17 @@ DEFAULT_CATEGORIES = {"sonarr": "tv", "radarr": "movies", "lidarr": "music", "pr
 def sab_download_client_for_arr(arr_name: str, sab_url: str, sab_port: int, sab_api_key: str,
                                 category: str | None = None,
                                 recent_priority: int = -100,
-                                older_priority: int = -100) -> dict[str, Any]:
+                                older_priority: int = -100,
+                                name: str = "SABnzbd",
+                                tags: list[int] | None = None) -> dict[str, Any]:
     """Schema for adding SABnzbd as a download client on an *arr.
 
     Priorities are SABnzbd job priorities: -100 = the category's default,
     -1 low, 0 normal, 1 high, 2 force. "Recent" is anything aired/released in
-    the last 14 days — raising it lets new episodes overtake a backlog."""
+    the last 14 days — raising it lets new episodes overtake a backlog.
+
+    `tags` is sent only when given, so the main client keeps any tags set in
+    the UI; an extra client always carries its routing tag."""
     cat_field, recent_field, older_field = SAB_FIELDS.get(arr_name, SAB_FIELDS["prowlarr"])
     fields: list[dict[str, Any]] = [
         {"name": "host", "value": sab_url},
@@ -172,14 +179,142 @@ def sab_download_client_for_arr(arr_name: str, sab_url: str, sab_port: int, sab_
         fields.append({"name": recent_field, "value": recent_priority})
     if older_field:
         fields.append({"name": older_field, "value": older_priority})
-    return {
+    client = {
         "enable": True,
-        "name": "SABnzbd",
+        "name": name,
         "implementation": "Sabnzbd",
         "configContract": "SabnzbdSettings",
         "priority": 1,
         "fields": fields,
     }
+    if tags is not None:
+        client["tags"] = tags
+    return client
+
+
+# ---------------------------------------------------------------------------
+# Extra, tag-routed download clients (arrs.<svc>.extraDownloadClients).
+#
+# Sonarr and Radarr send an item that carries tags to the download clients
+# sharing one of them, and every other item to the clients with no tags. So a
+# second SABnzbd client with its own category and a tag takes exactly the
+# items with that tag. Created without its tag, it would instead share every
+# untagged item with the main client, so the tag comes first and the client is
+# never written without it.
+# ---------------------------------------------------------------------------
+
+def ensure_tag(client: httpx.Client, label: str) -> int:
+    """The id of tag `label`, creating it if missing. *arr tag labels are lowercase."""
+    label = label.lower()
+    for tag in client.get("/tag").raise_for_status().json():
+        if str(tag.get("label", "")).lower() == label:
+            return tag["id"]
+    r = client.post("/tag", json={"label": label})
+    if r.status_code >= 400:
+        log.error("POST tag/%s failed: %s %s", label, r.status_code, r.text)
+        r.raise_for_status()
+    log.info("created tag: %s", label)
+    return r.json()["id"]
+
+
+def quality_profile_id(client: httpx.Client, name: str) -> int:
+    for profile in client.get("/qualityprofile").raise_for_status().json():
+        if profile.get("name") == name:
+            return profile["id"]
+    raise RuntimeError(f"quality profile {name!r} not found (recyclarr may not have created it yet)")
+
+
+def auto_tag_for_profile(tag_label: str, tag_id: int, profile_name: str, profile_id: int) -> dict[str, Any]:
+    """An auto-tagging rule: items on `profile_name` get the tag, and lose it
+    when they leave the profile (removeTagsAutomatically)."""
+    return {
+        "name": tag_label,
+        "removeTagsAutomatically": True,
+        "tags": [tag_id],
+        "specifications": [{
+            "name": f"Quality profile is {profile_name}",
+            "implementation": "QualityProfileSpecification",
+            "negate": False,
+            "required": True,
+            "fields": [{"name": "value", "value": profile_id}],
+        }],
+    }
+
+
+def _dir(path: str) -> str:
+    return path.rstrip("/") + "/"  # the *arrs store mapping paths with a trailing slash
+
+
+def reconcile_remote_path_mapping(client: httpx.Client, host: str, remote_path: str, local_path: str) -> bool:
+    """One Remote Path Mapping, keyed by (host, remotePath). Writes only on a
+    difference; returns whether it wrote. The *arr requires localPath to exist."""
+    desired = {"host": host, "remotePath": _dir(remote_path), "localPath": _dir(local_path)}
+    existing = client.get("/remotepathmapping").raise_for_status().json()
+    match = next((m for m in existing if str(m.get("host", "")).lower() == host.lower()
+                  and _dir(str(m.get("remotePath", ""))) == desired["remotePath"]), None)
+    if match and _dir(str(match.get("localPath", ""))) == desired["localPath"]:
+        return False
+    if match:
+        r = client.put(f"/remotepathmapping/{match['id']}", json={**match, **desired})
+    else:
+        r = client.post("/remotepathmapping", json=desired)
+    if r.status_code >= 400:
+        log.error("%s remotepathmapping %s failed: %s %s", "PUT" if match else "POST",
+                  desired["remotePath"], r.status_code, r.text)
+        r.raise_for_status()
+    log.info("%s remote path mapping: %s %s -> %s", "updated" if match else "created",
+             host, desired["remotePath"], desired["localPath"])
+    return True
+
+
+def reconcile_extra_download_client(client: httpx.Client, arr: ArrService, extra: dict[str, Any],
+                                    sab: dict[str, Any], sab_api_key: str) -> list[str]:
+    """Converge one extra client and what routes to it: tag, Remote Path
+    Mapping, the client, then the auto-tagging rule. Returns failure labels."""
+    tag = str(extra.get("tag") or "").strip()
+    category = str(extra.get("category") or "").strip()
+    name = extra.get("name") or f"SABnzbd ({tag})"
+    label = f"{arr.name}:downloadclient/{name}"
+    if not tag or not category:
+        log.error("%s skipped: extraDownloadClients entries need `tag` and `category`", label)
+        return [label]
+    try:
+        tag_id = ensure_tag(client, tag)
+    except (httpx.HTTPError, RuntimeError, KeyError) as e:
+        log.warning("%s skipped: tag %r unavailable, and the client is never written untagged: %s",
+                    label, tag, e)
+        return [label]
+    failures: list[str] = []
+    mapping = extra.get("remotePathMapping")
+    if mapping:
+        # Before the client, so the *arr's download-folder health check (run
+        # when a client is added) already finds the folder.
+        try:
+            reconcile_remote_path_mapping(client, sab["host"], mapping["remotePath"], mapping["localPath"])
+        except (httpx.HTTPError, RuntimeError, KeyError) as e:
+            log.warning("%s: remote path mapping skipped: %s", arr.name, e)
+            failures.append(f"{arr.name}:remotepathmapping/{mapping.get('remotePath')}")
+    desired = sab_download_client_for_arr(
+        arr.name, sab_url=sab["host"], sab_port=sab["port"], sab_api_key=sab_api_key,
+        category=category,
+        recent_priority=int(sab.get("recentPriority", -100)),
+        older_priority=int(sab.get("olderPriority", -100)),
+        name=name, tags=[tag_id],
+    )
+    try:
+        upsert(client, "downloadclient", desired)
+    except (httpx.HTTPError, RuntimeError) as e:
+        log.warning("%s skipped: %s", label, e)
+        failures.append(label)
+    profile = extra.get("autoTagQualityProfile")
+    if profile:
+        try:
+            upsert(client, "autotagging",
+                   auto_tag_for_profile(tag, tag_id, profile, quality_profile_id(client, profile)))
+        except (httpx.HTTPError, RuntimeError, KeyError) as e:
+            log.warning("%s: auto-tagging %s skipped: %s", arr.name, tag, e)
+            failures.append(f"{arr.name}:autotagging/{tag}")
+    return failures
 
 
 def plex_notification_for_arr(client: httpx.Client, host: str, port: int,
@@ -374,6 +509,7 @@ def build_services(config: dict[str, Any]) -> tuple[list[ArrService], ArrService
             min_version=raw.get("minVersion"),
             download_category=raw.get("downloadCategory"),
             media_management=raw.get("mediaManagement") or {},
+            extra_download_clients=raw.get("extraDownloadClients") or [],
         )
         if raw["name"] == "prowlarr":
             prowlarr = svc
@@ -547,6 +683,8 @@ def reconcile_once(config: dict[str, Any], telemetry: Telemetry | None = None) -
             check_version(c, arr)
             if sab_enabled:
                 try_upsert(c, "downloadclient", sab_dc(arr), context=arr.name)
+                for extra in arr.extra_download_clients:
+                    failures.extend(reconcile_extra_download_client(c, arr, extra, sab, sab_api_key))
             if plex_enabled:
                 try:
                     upsert(c, "notification",

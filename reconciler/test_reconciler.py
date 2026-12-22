@@ -652,6 +652,152 @@ def test_reconcile_once_wires_plex_priorities_and_media_management(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# Extra, tag-routed download clients.
+# ---------------------------------------------------------------------------
+
+def test_main_sab_client_sends_no_tags_so_ui_tags_survive():
+    assert "tags" not in r.sab_download_client_for_arr("radarr", "sab", 8080, "k")
+
+
+def test_extra_sab_client_carries_its_name_category_and_tag():
+    dc = r.sab_download_client_for_arr("radarr", "sab", 8080, "k", category="disc",
+                                       name="SABnzbd (disc)", tags=[5])
+    assert dc["name"] == "SABnzbd (disc)" and dc["tags"] == [5]
+    assert {f["name"]: f["value"] for f in dc["fields"]}["movieCategory"] == "disc"
+
+
+def test_ensure_tag_reuses_an_existing_label_case_blind():
+    def handler(req):
+        assert req.method == "GET", "must not create a tag that exists"
+        return httpx.Response(200, json=[{"id": 2, "label": "someone"}, {"id": 9, "label": "Disc"}])
+    with mock_client(handler) as c:
+        assert r.ensure_tag(c, "disc") == 9
+
+
+def test_ensure_tag_creates_a_missing_label_lowercased():
+    posted = []
+    def handler(req):
+        if req.method == "GET":
+            return httpx.Response(200, json=[])
+        posted.append(json.loads(req.content))
+        return httpx.Response(201, json={"id": 4, **posted[-1]})
+    with mock_client(handler) as c:
+        assert r.ensure_tag(c, "Disc") == 4
+    assert posted == [{"label": "disc"}]
+
+
+def test_remote_path_mapping_writes_nothing_when_converged():
+    def handler(req):
+        assert req.method == "GET"
+        return httpx.Response(200, json=[{"id": 3, "host": "SAB", "remotePath": "/incomplete/disc-done/",
+                                          "localPath": "/media/complete/disc/"}])
+    with mock_client(handler) as c:
+        assert r.reconcile_remote_path_mapping(c, "sab", "/incomplete/disc-done", "/media/complete/disc") is False
+
+
+def test_remote_path_mapping_posts_when_missing_and_puts_when_local_differs():
+    writes = []
+    rows = []
+    def handler(req):
+        if req.method == "GET":
+            return httpx.Response(200, json=rows)
+        writes.append((req.method, req.url.path, json.loads(req.content)))
+        return httpx.Response(201, json={"id": 3, **json.loads(req.content)})
+    with mock_client(handler) as c:
+        assert r.reconcile_remote_path_mapping(c, "sab", "/incomplete/disc-done", "/media/complete/disc")
+        rows.append({"id": 3, "host": "sab", "remotePath": "/incomplete/disc-done/", "localPath": "/old/"})
+        assert r.reconcile_remote_path_mapping(c, "sab", "/incomplete/disc-done", "/media/complete/disc")
+    assert writes[0] == ("POST", "/api/v3/remotepathmapping", {
+        "host": "sab", "remotePath": "/incomplete/disc-done/", "localPath": "/media/complete/disc/"})
+    assert writes[1][0:2] == ("PUT", "/api/v3/remotepathmapping/3") and writes[1][2]["localPath"] == "/media/complete/disc/"
+
+
+def test_auto_tag_rule_tags_items_on_the_profile_and_untags_them_after():
+    rule = r.auto_tag_for_profile("disc", 5, "Disc", 8)
+    assert rule["name"] == "disc" and rule["tags"] == [5] and rule["removeTagsAutomatically"] is True
+    (spec,) = rule["specifications"]
+    assert spec["implementation"] == "QualityProfileSpecification" and spec["required"] is True
+    assert spec["fields"] == [{"name": "value", "value": 8}] and spec["negate"] is False
+
+
+EXTRA = {"name": "SABnzbd (disc)", "category": "disc", "tag": "disc", "autoTagQualityProfile": "Disc",
+         "remotePathMapping": {"remotePath": "/incomplete/disc-done/", "localPath": "/media/complete/disc/"}}
+
+
+def _radarr_world(monkeypatch, extra, *, tag_post_status=201, profiles=({"id": 8, "name": "Disc"},)):
+    for name in ("RADARR", "PROWLARR"):
+        monkeypatch.setenv(f"ARR_{name}_API_KEY", "k")
+    monkeypatch.setenv("SAB_API_KEY", "sabkey")
+    config = {
+        "arrs": [
+            {"name": "radarr", "url": "http://rad", "apiKeyEnv": "ARR_RADARR_API_KEY",
+             "rootFolderPath": "/media/movies", "extraDownloadClients": [extra]},
+            {"name": "prowlarr", "url": "http://p", "apiKeyEnv": "ARR_PROWLARR_API_KEY"},
+        ],
+        "sabnzbd": {"enabled": True, "host": "mega-sabnzbd", "port": 8080, "apiKeyEnv": "SAB_API_KEY"},
+    }
+    writes: list[tuple[str, str, dict]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        path = req.url.path.rsplit("/api/", 1)[-1]
+        if req.method == "GET":
+            if path.endswith("/system/status"):
+                return httpx.Response(200, json={"version": "6.4.4.10685"})
+            if path == "v3/qualityprofile":
+                return httpx.Response(200, json=list(profiles))
+            return httpx.Response(200, json=[])
+        body = json.loads(req.content)
+        if req.url.host == "rad":
+            writes.append((req.method, path, body))
+        if path == "v3/tag":
+            return httpx.Response(tag_post_status, json={"id": 5, **body} if tag_post_status < 400 else {})
+        return httpx.Response(201, json={"id": 1, **body})
+
+    def fake_client(svc: r.ArrService) -> httpx.Client:
+        return httpx.Client(transport=httpx.MockTransport(handler),
+                            base_url=f"{svc.url}/api/{svc.api_version}", headers={"X-Api-Key": svc.api_key})
+
+    arrs, prowlarr = r.build_services(config)
+    monkeypatch.setattr(r, "wait_for_ready", lambda services, **_k: [*arrs, prowlarr])
+    monkeypatch.setattr(r, "arr_client", fake_client)
+    return config, writes
+
+
+def test_reconcile_once_wires_a_tag_routed_extra_client(monkeypatch):
+    config, writes = _radarr_world(monkeypatch, EXTRA)
+    assert r.reconcile_once(config, None) == []
+    clients = [b for m, p, b in writes if p == "v3/downloadclient"]
+    main, disc = clients
+    assert main["name"] == "SABnzbd" and "tags" not in main
+    assert disc["name"] == "SABnzbd (disc)" and disc["tags"] == [5]
+    assert {f["name"]: f["value"] for f in disc["fields"]}["movieCategory"] == "disc"
+    order = [p for _, p, _ in writes]
+    assert order.index("v3/tag") < order.index("v3/remotepathmapping") < order.index("v3/downloadclient", 1)
+    (rule,) = [b for m, p, b in writes if p == "v3/autotagging"]
+    assert rule["tags"] == [5] and rule["specifications"][0]["fields"][0]["value"] == 8
+
+
+def test_an_extra_client_is_never_written_without_its_tag(monkeypatch):
+    config, writes = _radarr_world(monkeypatch, EXTRA, tag_post_status=500)
+    assert r.reconcile_once(config, None) == ["radarr:downloadclient/SABnzbd (disc)"]
+    names = [b["name"] for m, p, b in writes if p == "v3/downloadclient"]
+    assert names == ["SABnzbd"]  # the main client only
+    assert not any(p in ("v3/autotagging", "v3/remotepathmapping") for _, p, _ in writes)
+
+
+def test_a_missing_profile_still_routes_by_tag_and_reports_the_rule(monkeypatch):
+    config, writes = _radarr_world(monkeypatch, EXTRA, profiles=())
+    assert r.reconcile_once(config, None) == ["radarr:autotagging/disc"]
+    assert [b["name"] for m, p, b in writes if p == "v3/downloadclient"] == ["SABnzbd", "SABnzbd (disc)"]
+
+
+def test_an_extra_client_without_tag_or_category_is_refused(monkeypatch):
+    config, writes = _radarr_world(monkeypatch, {"name": "SABnzbd (x)", "category": "x"})
+    assert r.reconcile_once(config, None) == ["radarr:downloadclient/SABnzbd (x)"]
+    assert [b["name"] for m, p, b in writes if p == "v3/downloadclient"] == ["SABnzbd"]
+
+
+# ---------------------------------------------------------------------------
 # Loop plumbing: env parsing + telemetry degrade-gracefully contract.
 # ---------------------------------------------------------------------------
 

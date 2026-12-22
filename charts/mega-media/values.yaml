@@ -72,6 +72,19 @@ arrs:
     #   mediaManagement:              # merged key-by-key into Settings > Media Management;
     #     importExtraFiles: true      # written only when a key differs. Quality profiles,
     #     extraFileExtensions: srt,ass  # custom formats and naming belong to `recyclarr`.
+    # Sonarr/Radarr also take extra SABnzbd clients, each used only for items
+    # carrying its tag (an *arr sends a tagged item to the clients sharing one of
+    # its tags, every other item to the untagged clients). `tag` and `category`
+    # are required; the client is never written without its tag.
+    #   extraDownloadClients:
+    #     - name: SABnzbd (disc)      # default "SABnzbd (<tag>)"
+    #       category: disc            # the SABnzbd category its jobs get
+    #       tag: disc                 # created if missing
+    #       autoTagQualityProfile: Disc   # optional: an auto-tagging rule tags items on
+    #                                     # this quality profile, and untags them when they leave it
+    #       remotePathMapping:        # optional: when this *arr can't (or mustn't) see the
+    #         remotePath: /incomplete/disc-done/  # category's folder, a mapping onto a folder
+    #         localPath: /media/complete/disc/    # it has keeps its download-folder check green
     image: ghcr.io/hotio/sonarr
     # Version hardening: `tag` floats on a major here (v4). For reproducibility
     # pin a specific tag or @sha256 digest, and set `minVersion` to the
