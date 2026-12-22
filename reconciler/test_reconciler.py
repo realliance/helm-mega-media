@@ -70,6 +70,36 @@ def test_upsert_puts_when_resource_exists():
     assert body["priority"] == 50          # desired field wins over existing
 
 
+PLEX = {"name": "Plex", "implementation": "PlexServer", "onDownload": True,
+        "fields": [{"name": "host", "value": "mm-plex"}]}
+
+
+def _dupes_client(rows, calls):
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append((req.method, req.url.path))
+        if req.method == "GET":
+            return httpx.Response(200, json=rows)
+        return httpx.Response(200, json=json.loads(req.content) if req.content else {})
+    return mock_client(handler)
+
+
+def test_upsert_collapses_identical_copies_to_the_lowest_id():
+    calls: list[tuple[str, str]] = []
+    with _dupes_client([{"id": 2, **PLEX}, {"id": 1, **PLEX}, {"id": 3, "name": "Other"}], calls) as c:
+        r.upsert(c, "notification", {**PLEX, "onUpgrade": True})
+    assert calls == [("GET", "/api/v3/notification"), ("DELETE", "/api/v3/notification/2"),
+                     ("PUT", "/api/v3/notification/1")]
+
+
+def test_upsert_deletes_nothing_when_same_named_records_differ():
+    calls: list[tuple[str, str]] = []
+    mine = {**PLEX, "fields": [{"name": "host", "value": "elsewhere"}]}
+    with _dupes_client([{"id": 1, **PLEX}, {"id": 2, **mine}], calls) as c:
+        with pytest.raises(RuntimeError, match=r"ids \[1, 2\].*none deleted"):
+            r.upsert(c, "notification", PLEX)
+    assert calls == [("GET", "/api/v3/notification")]
+
+
 def test_upsert_matches_by_name_not_by_id():
     """Even if a row has the same id but different name, upsert should treat
     it as missing and create. This guards against accidental row overwrites

@@ -117,10 +117,14 @@ def upsert(client: httpx.Client, resource: str, desired: dict[str, Any],
 
     Set skip_if_exists=True for resources the *arr API treats as immutable
     (e.g. Radarr's RootFolders only accept POST/DELETE — PUT returns 405).
-    A path that already exists is already correct; nothing to update."""
+    A path that already exists is already correct; nothing to update.
+
+    More than one record under the identity is collapsed to one first: see
+    `collapse_duplicates`."""
     identity = desired.get(key)
     existing = client.get(f"/{resource}").raise_for_status().json()
-    match = next((r for r in existing if r.get(key) == identity), None)
+    matches = [r for r in existing if r.get(key) == identity]
+    match = collapse_duplicates(client, resource, identity, matches) if len(matches) > 1 else next(iter(matches), None)
     if match:
         if skip_if_exists:
             log.info("exists %s: %s (skip)", resource, identity)
@@ -137,6 +141,29 @@ def upsert(client: httpx.Client, resource: str, desired: dict[str, Any],
             log.error("POST %s/%s failed: %s %s", resource, identity, r.status_code, r.text)
             r.raise_for_status()
         log.info("created %s: %s", resource, identity)
+
+
+def collapse_duplicates(client: httpx.Client, resource: str, identity: Any,
+                        matches: list[dict[str, Any]]) -> dict[str, Any]:
+    """Several records under one managed name: keep the lowest id, DELETE the
+    others when they are identical to it apart from their id, and return the
+    one kept. The *arrs want names unique, so until then every PUT fails with
+    "Should be unique" (two identical "Plex" notifications in Radarr,
+    2026-12-22). This is the one exception to never pruning: a record identical
+    to the managed one is a copy of it, not something a person made. If any
+    differs, nothing is deleted and RuntimeError names the ids, for a person
+    to sort out."""
+    keep, *extra = sorted(matches, key=lambda rec: rec["id"])
+    same = {k: v for k, v in keep.items() if k != "id"}
+    differ = [rec["id"] for rec in extra if {k: v for k, v in rec.items() if k != "id"} != same]
+    if differ:
+        raise RuntimeError(f"{len(matches)} {resource} records named {identity!r} "
+                           f"(ids {[rec['id'] for rec in matches]}) and {differ} differ from {keep['id']}: "
+                           "none deleted; remove the extra by hand")
+    for rec in extra:
+        client.delete(f"/{resource}/{rec['id']}").raise_for_status()
+        log.warning("deleted duplicate %s %r (id %s, a copy of id %s)", resource, identity, rec["id"], keep["id"])
+    return keep
 
 
 # SABnzbd download-client field names differ per *arr: Sonarr says "Tv",
