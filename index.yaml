@@ -3,6 +3,17 @@ entries:
   mega-media:
   - apiVersion: v2
     appVersion: 0.9.0
+    created: "2026-12-22T18:50:14.836518286Z"
+    description: Single-node homelab media stack (Sonarr/Radarr/Lidarr/Prowlarr +
+      SABnzbd + Jellyfin/Plex + Ombi) with a REST reconciler that cross-wires them.
+    digest: 66290285ae34ef9cb655d1fe4973081a615fed576837e173d731f10d8baafdd7
+    name: mega-media
+    type: application
+    urls:
+    - https://github.com/realliance/helm-mega-media/releases/download/mega-media-0.14.1/mega-media-0.14.1.tgz
+    version: 0.14.1
+  - apiVersion: v2
+    appVersion: 0.9.0
     created: "2026-10-05T22:31:56.153302241Z"
     description: Single-node homelab media stack (Sonarr/Radarr/Lidarr/Prowlarr +
       SABnzbd + Jellyfin/Plex + Ombi) with a REST reconciler that cross-wires them.
@@ -289,4 +300,4 @@ entries:
     urls:
     - https://github.com/realliance/helm-mega-media/releases/download/mega-media-0.1.0/mega-media-0.1.0.tgz
     version: 0.1.0
-generated: "2026-10-05T22:31:56.15341407Z"
+generated: "2026-12-22T18:50:14.836691052Z"
